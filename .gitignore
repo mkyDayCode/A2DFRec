@@ -1,0 +1,10 @@
+﻿__pycache__/
+*.pyc
+data/
+output/
+item_info/
+eval_logs/
+*.npy
+*.pkl
+*.log
+.vscode/
