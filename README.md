@@ -1,7 +1,4 @@
 # A²DFRec: Asymmetric Anisotropy-calibrated Dual-path Fusion Model for Sequential Recommendation
-
----
-
 ## 1. Environment
 
 Experiments were run with:
