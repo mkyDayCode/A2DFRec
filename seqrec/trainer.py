@@ -47,9 +47,9 @@ class BaseTrainer(object):
             project_name="PreferDiff-Re",
             config=self.config
         )
-        # 交替训练初始化：确保第一步是奇数步（更新编码器）
-        # 注意：freeze/unfreeze 与 _use_fixed_alpha 都要作用在 unwrap 后的 module 上
-        # （DDP wrapper 上 setattr 不会同步到 module 内部，forward 读取会失败）
+        # Alternating training initialization: ensure the first step is an odd step (updates the encoder)
+        # Note: freeze/unfreeze and _use_fixed_alpha must be applied to the unwrapped module
+        # (setattr on the DDP wrapper does not propagate into the module, so forward reads would fail)
         alt_model = self.accelerator.unwrap_model(self.model)
         if hasattr(alt_model, 'use_alternating') and alt_model.use_alternating:
             if hasattr(alt_model, 'freeze_gate'):
@@ -59,7 +59,7 @@ class BaseTrainer(object):
             if hasattr(alt_model, '_use_fixed_alpha'):
                 alt_model._use_fixed_alpha = True
             if self.accelerator.is_main_process:
-                print("🔄 两阶段交替训练已启用：奇数步冻结门控用α=0.5更新编码器，偶数步冻结编码器更新门控")
+                print("INFO: Two-stage alternating training enabled: on odd steps the gate is frozen and the encoder is updated with alpha=0.5; on even steps the encoder is frozen and the gate is updated")
         
         n_epochs = np.ceil(total_n_steps / (len(train_dataloader) * self.accelerator.num_processes)).astype(int)
         best_epoch = 0
@@ -69,9 +69,8 @@ class BaseTrainer(object):
             self.model.train()
             total_loss = 0.0
             total_rec_loss = 0.0
-            total_geo_loss = 0.0
-            total_geo_loss_A = 0.0
-            total_geo_loss_B = 0.0
+            total_iso_loss_A = 0.0
+            total_iso_loss_B = 0.0
             total_intent_loss = 0.0
             total_intent_ctr_loss = 0.0
             train_progress_bar = tqdm(
@@ -83,21 +82,21 @@ class BaseTrainer(object):
             for batch_idx, batch in enumerate(train_progress_bar):
                 step = global_step + batch_idx
                 
-                # ===== 两阶段交替训练 =====
-                # 奇数步：冻结门控，用 α=0.5 更新编码器
-                # 偶数步：冻结编码器，更新门控
+                # ===== Two-stage alternating training =====
+                # Odd steps: freeze the gate and update the encoder with alpha=0.5
+                # Even steps: freeze the encoder and update the gate
                 alt_model = self.accelerator.unwrap_model(self.model)
                 if hasattr(alt_model, 'use_alternating') and alt_model.use_alternating:
-                    if step % 2 == 0:  # 奇数步（step 从 0 开始，0 是第 1 步）
-                        # 冻结门控，解冻编码器，强制 α=0.5
+                    if step % 2 == 0:  # odd step (step starts from 0, so 0 is the 1st step)
+                        # Freeze the gate, unfreeze the encoder, force alpha=0.5
                         if hasattr(alt_model, 'freeze_gate'):
                             alt_model.freeze_gate()
                         if hasattr(alt_model, 'unfreeze_encoder'):
                             alt_model.unfreeze_encoder()
                         if hasattr(alt_model, '_use_fixed_alpha'):
                             alt_model._use_fixed_alpha = True
-                    else:  # 偶数步
-                        # 冻结编码器，解冻门控，使用当前门控
+                    else:  # even step
+                        # Freeze the encoder, unfreeze the gate, use the current gate
                         if hasattr(alt_model, 'freeze_encoder'):
                             alt_model.freeze_encoder()
                         if hasattr(alt_model, 'unfreeze_gate'):
@@ -114,38 +113,35 @@ class BaseTrainer(object):
                 total_loss = total_loss + loss.item()
                 if 'rec_loss' in outputs:
                     total_rec_loss = total_rec_loss + outputs['rec_loss'].item()
-                if 'geo_loss' in outputs:
-                    total_geo_loss = total_geo_loss + outputs['geo_loss'].item()
-                if 'geo_loss_A' in outputs:
-                    total_geo_loss_A = total_geo_loss_A + outputs['geo_loss_A'].item()
-                if 'geo_loss_B' in outputs:
-                    total_geo_loss_B = total_geo_loss_B + outputs['geo_loss_B'].item()
+                if 'iso_loss_A' in outputs:
+                    total_iso_loss_A = total_iso_loss_A + outputs['iso_loss_A'].item()
+                if 'iso_loss_B' in outputs:
+                    total_iso_loss_B = total_iso_loss_B + outputs['iso_loss_B'].item()
                 if 'intent_loss' in outputs:
                     total_intent_loss = total_intent_loss + outputs['intent_loss'].item()
                 if 'intent_ctr_loss' in outputs:
                     total_intent_ctr_loss = total_intent_ctr_loss + outputs['intent_ctr_loss'].item()
 
             self.accelerator.log({"Loss/train_loss": total_loss / len(train_dataloader)}, step=epoch + 1)
-            if total_rec_loss > 0 or total_geo_loss > 0 or total_geo_loss_A > 0 or total_geo_loss_B > 0 or total_intent_loss > 0:
+            if total_rec_loss > 0 or total_iso_loss_A > 0 or total_iso_loss_B > 0 or total_intent_loss > 0:
                 self.accelerator.log(
                     {
                         "Loss/train_rec_loss": total_rec_loss / len(train_dataloader),
-                        "Loss/train_geo_loss": total_geo_loss / len(train_dataloader) if total_geo_loss > 0 else 0,
-                        "Loss/train_geo_loss_A": total_geo_loss_A / len(train_dataloader) if total_geo_loss_A > 0 else 0,
-                        "Loss/train_geo_loss_B": total_geo_loss_B / len(train_dataloader) if total_geo_loss_B > 0 else 0,
+                        "Loss/train_iso_loss_A": total_iso_loss_A / len(train_dataloader) if total_iso_loss_A > 0 else 0,
+                        "Loss/train_iso_loss_B": total_iso_loss_B / len(train_dataloader) if total_iso_loss_B > 0 else 0,
                         "Loss/train_intent_loss": total_intent_loss / len(train_dataloader) if total_intent_loss > 0 else 0,
                         "Loss/train_intent_ctr_loss": total_intent_ctr_loss / len(train_dataloader) if total_intent_ctr_loss > 0 else 0,
                     },
                     step=epoch + 1,
                 )
-            # 每个 epoch 终端输出 geo / intent loss 监控
-            avg_geo_A = total_geo_loss_A / len(train_dataloader) if total_geo_loss_A > 0 else 0
-            avg_geo_B = total_geo_loss_B / len(train_dataloader) if total_geo_loss_B > 0 else 0
+            # Print iso / intent loss monitoring to the terminal every epoch
+            avg_iso_A = total_iso_loss_A / len(train_dataloader) if total_iso_loss_A > 0 else 0
+            avg_iso_B = total_iso_loss_B / len(train_dataloader) if total_iso_loss_B > 0 else 0
             avg_rec = total_rec_loss / len(train_dataloader) if total_rec_loss > 0 else 0
             avg_intent = total_intent_loss / len(train_dataloader) if total_intent_loss > 0 else 0
             avg_intent_ctr = total_intent_ctr_loss / len(train_dataloader) if total_intent_ctr_loss > 0 else 0
-            print(f'[Epoch {epoch+1:2d}] rec_loss={avg_rec:.4f}, geo_A(raw)={avg_geo_A:.2f}, geo_B(raw)={avg_geo_B:.2f}, '
-                  f'geo_A(w)={avg_geo_A*self.config.get("lambda_geo",0):.4f}, geo_B(w)={avg_geo_B*self.config.get("lambda_geo_B",0):.4f}, '
+            print(f'[Epoch {epoch+1:2d}] rec_loss={avg_rec:.4f}, iso_A(raw)={avg_iso_A:.2f}, iso_B(raw)={avg_iso_B:.2f}, '
+                  f'iso_A(w)={avg_iso_A*self.config.get("lambda_iso",0):.4f}, iso_B(w)={avg_iso_B*self.config.get("lambda_iso_B",0):.4f}, '
                   f'intent_loss={avg_intent:.4f}, intent_ctr={avg_intent_ctr:.4f}')
 
             # Evaluation
@@ -161,7 +157,7 @@ class BaseTrainer(object):
                     best_val_score = val_score
                     best_epoch = epoch + 1
                     if self.accelerator.is_main_process:
-                        # 保存前确保所有参数解冻（避免交替训练的冻结状态影响保存）
+                        # Ensure all parameters are unfrozen before saving (avoid the alternating-training freeze states affecting the checkpoint)
                         alt_model = self.accelerator.unwrap_model(self.model)
                         if hasattr(alt_model, 'use_alternating') and alt_model.use_alternating:
                             if hasattr(alt_model, 'unfreeze_encoder'):
@@ -187,8 +183,8 @@ class BaseTrainer(object):
     def evaluate(self, dataloader, split='test'):
 
         self.model.eval()
-        # 评估前确保所有参数解冻 + 关闭 α=0.5 固定分支
-        # （用真实门控评估；交替训练冻结状态不应影响推理）
+        # Ensure all parameters are unfrozen before evaluation + turn off the fixed alpha=0.5 branch
+        # (evaluate with the real gate; alternating-training freeze states must not affect inference)
         alt_model = self.accelerator.unwrap_model(self.model)
         if hasattr(alt_model, 'use_alternating') and alt_model.use_alternating:
             if hasattr(alt_model, 'unfreeze_encoder'):
@@ -198,7 +194,7 @@ class BaseTrainer(object):
             if hasattr(alt_model, '_use_fixed_alpha'):
                 alt_model._use_fixed_alpha = False
 
-        # oracle/分歧度统计改为 test-only：test 前清空缓存，避免 val+test 累积稀释
+        # oracle/divergence statistics are test-only: clear the cache before test to avoid val+test accumulation diluting them
         if split == 'test':
             unwrapped = self.accelerator.unwrap_model(self.model)
             if hasattr(unwrapped, 'reset_oracle_stats'):

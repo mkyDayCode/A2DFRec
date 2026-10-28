@@ -4,29 +4,29 @@ from pathlib import Path
 
 def compute_kernel_bias(vecs):
     """
-    计算白化所需的变换矩阵（kernel）和偏置（bias）
-    基于 Bert-whitening 的实现方式
+    Compute the transform matrix (kernel) and bias required for whitening,
+    following the Bert-whitening implementation.
     """
-    # 1. 计算均值，用于中心化
+    # 1. Compute the mean for centering
     mu = vecs.mean(axis=0, keepdims=True)
     
-    # 2. 计算协方差矩阵
+    # 2. Compute the covariance matrix
     cov = np.cov(vecs.T)
     
-    # 3. 奇异值分解
+    # 3. Singular value decomposition
     u, s, vh = np.linalg.svd(cov)
     
-    # 4. 构建白化变换矩阵 W = U * (S^(-1/2))
-    # 加上一个极小的值避免除以0
+    # 4. Build the whitening transform matrix W = U * (S^(-1/2))
+    # Add a tiny value to avoid division by zero
     W = np.dot(u, np.diag(1.0 / np.sqrt(s + 1e-8)))
     
     return W, -mu
 
 def transform_and_normalize(vecs, kernel, bias):
     """
-    应用白化变换，并归一化
+    Apply the whitening transform and normalize
     """
-    # 应用中心化并乘以变换矩阵
+    # Apply centering and multiply by the transform matrix
     vecs = (vecs + bias).dot(kernel)
     return vecs
 
@@ -46,18 +46,18 @@ def main():
     vecs = np.load(input_path).astype(np.float32)
     print(f"Original shape: {vecs.shape}")
 
-    # 计算白化参数
+    # Compute whitening parameters
     print("Computing whitening kernel and bias...")
     kernel, bias = compute_kernel_bias(vecs)
     
-    # 应用白化
+    # Apply whitening
     print("Applying transformation...")
     whitened_vecs = transform_and_normalize(vecs, kernel, bias)
 
-    # 确保输出目录存在
+    # Ensure the output directory exists
     output_path.parent.mkdir(parents=True, exist_ok=True)
     
-    # 保存结果
+    # Save the results
     np.save(output_path, whitened_vecs.astype(np.float32))
     print(f"Whitened shape: {whitened_vecs.shape}")
     print(f"Saved whitened embeddings to {output_path}")

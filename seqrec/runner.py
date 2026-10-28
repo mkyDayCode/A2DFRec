@@ -4,12 +4,11 @@ from typing import Union
 
 from accelerate import Accelerator
 from torch.utils.data import DataLoader, Sampler
-# import wandb
 
 from .recdata import NormalRecData
 from .base import AbstractModel
 
-from .utils import get_config, init_device, init_seed, get_model, get_file_name, diagonalize_and_scale
+from .utils import get_config, init_device, init_seed, get_model, diagonalize_and_scale
 from .trainer import BaseTrainer
 
 
@@ -30,10 +29,6 @@ class Runner:
         # Automatically set devices and ddp
         self.config['device'], self.config['use_ddp'] = init_device()
 
-#         wandb.init(
-#             project="LLM2Rec_Eval",  # Replace with your project name
-#             name=get_file_name(self.config),              # Set the desired run name
-#         )
         self.accelerator = Accelerator()
 
         self.config['accelerator'] = self.accelerator
@@ -51,11 +46,11 @@ class Runner:
         self.config['eos_token'] = _[4] + 1
 
         if self.config['embedding']:
-            # 双路独立投影融合：CSFT + RoBERTa 各过各的 adapter
+            # Dual-path independent projection fusion: CSFT and text-3-small each use their own adapter
             if self.config.get('embedding2'):
                 emb1 = torch.tensor(np.load(self.config['embedding']), dtype=torch.float32).to(self.config['device'])
                 emb2 = torch.tensor(np.load(self.config['embedding2']), dtype=torch.float32).to(self.config['device'])
-                # 确保两路都有 padding 行（索引 0）
+                # Ensure both paths have a padding row (index 0)
                 target_len = self.config['item_num'] + 1
                 if emb1.shape[0] != target_len:
                     emb1 = torch.cat([torch.zeros(1, emb1.shape[1], device=emb1.device), emb1], dim=0)
@@ -105,36 +100,36 @@ class Runner:
 
         # skip training for ItemKNN model
         if self.config['model'] != 'ItemKNN':
-            # ===== 门控训练前诊断：冻结编码器 + 随机 adapter 的两路输出范数 =====
-            # 仅在双路融合模型（LateFusionSASRec）上执行，单路模型跳过
+            # ===== Pre-training gate diagnosis: output norms of both paths with frozen encoder + random adapter =====
+            # Only executed for the dual-path fusion model (LateFusionSASRec); single-path models are skipped
             if hasattr(self.model, 'get_representation_A') and hasattr(self.model, 'get_representation_B'):
                 if self.accelerator.is_main_process:
                     print("\n" + "="*60)
-                    print("🔍 门控训练前诊断：冻结编码器 + 随机 adapter 的两路输出范数")
+                    print("Pre-training gate diagnosis: output norms of both paths (frozen encoder + random adapter)")
                     print("="*60)
 
-                # 获取一个 batch（不放回，仅用于诊断）
+                # Take one batch (without replacement, for diagnosis only)
                 diagnostic_batch = next(iter(train_dataloader))
-                # 将 batch 中的 tensor 移动到设备
+                # Move tensors in the batch to the device
                 for k, v in diagnostic_batch.items():
                     if isinstance(v, torch.Tensor):
                         diagnostic_batch[k] = v.to(self.config['device'])
 
-                # 诊断前先把模型移到设备（train() 内部才会做 accelerator.prepare()）
+                # Move the model to the device before diagnosis (accelerator.prepare() only happens inside train())
                 self.model = self.model.to(self.config['device'])
                 self.model.eval()
                 with torch.no_grad():
                     item_seqs = diagnostic_batch['item_seqs']
                     all_item_ids = torch.arange(self.config['item_num'] + 1, device=item_seqs.device)
 
-                    # 直接比较 adapter 输出（encoder 之前），
-                    # 因为 shared_encoder 的 LayerNorm 会强制归一化输出范数到 sqrt(hidden_size)，
-                    # 比较 encoder 输出没有区分度。
-                    # adapter 输出 = items_emb，直接参与 logits 计算：logits = user_repr @ items_emb.T
+                    # Compare adapter outputs directly (before the encoder),
+                    # because shared_encoder's LayerNorm forces the output norm to sqrt(hidden_size),
+                    # so comparing encoder outputs gives no discrimination.
+                    # adapter output = items_emb, which directly participates in logits: logits = user_repr @ items_emb.T
                     items_emb_A = self.model.adapter_A(self.model.emb_A(all_item_ids))  # [N, H]
                     items_emb_B = self.model.adapter_B(self.model.emb_B(all_item_ids))  # [N, H]
 
-                    # 序列维度 adapter 输出（排除 padding，更贴近实际训练分布）
+                    # Adapter outputs along the sequence dimension (excluding padding, closer to the actual training distribution)
                     seq_emb_A = self.model.adapter_A(self.model.emb_A(item_seqs))  # [B, T, H]
                     seq_emb_B = self.model.adapter_B(self.model.emb_B(item_seqs))  # [B, T, H]
                     mask = torch.ne(item_seqs, 0).float()  # [B, T]
@@ -147,30 +142,30 @@ class Runner:
                     seq_ratio = seq_norm_A.item() / seq_norm_B.item() if seq_norm_B.item() > 0 else float('inf')
 
                     if self.accelerator.is_main_process:
-                        print(f"  [adapter 输出范数 - 全库物品]")
+                        print(f"  [adapter output norm - all catalog items]")
                         print(f"  ||items_emb_A||_mean = {norm_A:.4f}")
                         print(f"  ||items_emb_B||_mean = {norm_B:.4f}")
                         print(f"  ||items_emb_A|| / ||items_emb_B|| = {ratio:.4f}")
                         print()
-                        print(f"  [adapter 输出范数 - 序列（排除 padding）]")
+                        print(f"  [adapter output norm - sequences (excluding padding)]")
                         print(f"  ||adapter_A_out||_mean = {seq_norm_A.item():.4f}")
                         print(f"  ||adapter_B_out||_mean = {seq_norm_B.item():.4f}")
                         print(f"  ||adapter_A_out|| / ||adapter_B_out|| = {seq_ratio:.4f}")
                         print()
 
-                        # 两路 adapter 输出的余弦相似度（方向一致性）
+                        # Cosine similarity between the two adapter outputs (directional consistency)
                         items_A_norm = items_emb_A / (items_emb_A.norm(p=2, dim=-1, keepdim=True) + 1e-8)
                         items_B_norm = items_emb_B / (items_emb_B.norm(p=2, dim=-1, keepdim=True) + 1e-8)
                         cos_sim = (items_A_norm * items_B_norm).sum(dim=-1).mean().item()
                         print(f"  cos_sim(adapter_A_out, adapter_B_out) = {cos_sim:.4f}")
                         print()
 
-                        # 诊断建议（基于序列维度，更贴近实际训练分布）
+                        # Diagnostic suggestion (based on the sequence dimension, closer to the actual training distribution)
                         if seq_ratio > 2.0 or seq_ratio < 0.5:
-                            print(f"  ⚠️  两路 adapter 输出范数差异较大（ratio={seq_ratio:.2f}），门控可能偏向某一路")
-                            print(f"     建议：检查 adapter 初始化、考虑 logits_norm 或 zscore 归一化")
+                            print(f"  WARNING: The output norms of the two adapters differ considerably (ratio={seq_ratio:.2f}); the gate may favor one path")
+                            print(f"     Suggestion: check the adapter initialization, or adjust the iso regularization strength")
                         else:
-                            print(f"  ✅ 两路 adapter 输出范数基本对齐（ratio={seq_ratio:.2f}）")
+                            print(f"  OK: The output norms of the two adapters are roughly aligned (ratio={seq_ratio:.2f})")
                 if self.accelerator.is_main_process:
                     print("="*60 + "\n")
 

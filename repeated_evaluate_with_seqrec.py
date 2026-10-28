@@ -5,43 +5,38 @@ from seqrec.runner import Runner
 from seqrec.utils import parse_command_line_args
 import os
 import json
-# import wandb
-# # os.environ['CUDA_VISIBLE_DEVICES'] = '3'
-# # os.environ['WANDB_API_KEY'] = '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'
-# # 在导入任何可能使用wandb的模块之前设置
-# os.environ['WANDB_DISABLED'] = 'true'
-# os.environ['WANDB_MODE'] = 'disabled'
-# os.environ['REPORT_TO'] = 'none'
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--model', type=str, default='SASRec_v2', help='Model name, options: SASRec, GRU4Rec, LateFusionSASRec')
+    parser.add_argument('--model', type=str, default='LateFusionSASRec', help='Model name, options: LateFusionSASRec')
     parser.add_argument('--dataset', type=str, default='Games_5core', help='Source domain')
     parser.add_argument('--exp_type', type=str, default='srec')
 
     parser.add_argument('--embedding', type=str, default='', help='Whether to use source domain data')
     parser.add_argument('--embedding2', type=str, default='', help='Second embedding path for dual-adapter fusion')
     parser.add_argument('--seq_embedding', type=str, default='', help='whether pre-trained sequence embeddings are used')
-    parser.add_argument('--exp_seeds', type=str, default='2024,2025,2026', help='Comma-separated evaluation seeds')
+    parser.add_argument('--exp_seeds', type=str, default='2024,2025,2026,2027,2028', help='Comma-separated evaluation seeds')
 
     # parser.add_argument('--embedding', type=str, default='./item_info/Baby_AF2021/LLM2Vec_Mix6_SeqAug_Mistral-7B_step600_title_item_embs.npy', help='Whether to use source domain data')
     # parser.add_argument('--seq_embedding', type=str, default='./item_info/Baby_AF2021/LLM2Vec_Mix6_SeqAug_Mistral-7B_step600_{}_seq_embs.npy', help='whether pre-trained sequence embeddings are used')
 
-    parser.add_argument('--lambda_geo', type=float, default=0.0)
-    parser.add_argument('--lambda_geo_B', type=float, default=0.0)
-    parser.add_argument('--geometry_reg_sample_size', type=int, default=0)
+    parser.add_argument('--lambda_iso', type=float, default=0.0,
+                        help='Isotropy regularization weight for branch A (CSFT); 0 disables it')
+    parser.add_argument('--lambda_iso_B', type=float, default=0.0,
+                        help='Isotropy regularization weight for branch B (text-3-small); 0 disables it')
+    parser.add_argument('--iso_reg_sample_size', type=int, default=0,
+                        help='Max number of items sampled per batch when computing the iso regularization; 0 means no limit')
     parser.add_argument('--fixed_alpha', type=float, default=None,
-                        help='固定融合权重 alpha（如 0.5）。设值则绕过门控强制平均，用于诊断两路是否互补')
-    parser.add_argument('--logits_norm', type=str, default='',
-                        help='融合前对两路 logits 做归一化以对齐尺度：softmax；空/None 则不归一化')
+                        help='Fixed fusion weight alpha (e.g. 0.5). If set, bypasses the gate and forces averaging, to diagnose whether the two branches are complementary')
     parser.add_argument('--oracle_analysis', type=str, default='false',
-                        help='评估时收集两路 top-k 与标签，打印动态路由理论上限（oracle）与两路分歧度')
+                        help='During evaluation, collect both branches top-k and labels, and print the theoretical upper bound of dynamic routing (oracle) plus the divergence between branches')
     parser.add_argument('--save_final_embs', type=str, default='',
-                        help='训练完成后导出最终 item embedding（adapter 输出）到该 .npy 路径，用于相似性统计')
+                        help='After training, export the final item embeddings (adapter output) to this .npy path for similarity statistics')
     parser.add_argument('--save_embs_which', type=str, default='sum',
                         choices=['sum', 'A', 'B'],
-                        help='--save_final_embs 导出哪一路：sum=两路适配器和的代理；'
-                             'A=仅 CSFT 支路 adapter_A(emb_A)；B=仅 OpenAI 支路 adapter_B(emb_B)')
+                        help='Which branch --save_final_embs exports: '
+                             'sum=proxy for the sum of both adapters; '
+                             'A=only the CSFT branch adapter_A(emb_A); B=only the text-3-small branch adapter_B(emb_B)')
 
     return parser.parse_known_args()
 
@@ -68,15 +63,15 @@ def calculate_mean_and_std(results):
 if __name__ == '__main__':
     args, unparsed_args = parse_args()
     command_line_configs = parse_command_line_args(unparsed_args)
-    args_dict = vars(args)  # 将 args 转换为字典
+    args_dict = vars(args)  # Convert args to a dict
 
-    # 合并字典，假设 command_line_configs 是一个字典
+    # Merge the dicts, assuming command_line_configs is a dict
     merged_dict = {**args_dict, **command_line_configs}
 
 
     exp_seeds = [int(seed.strip()) for seed in args.exp_seeds.split(',') if seed.strip()]
     test_results = []
-    # 日志标签用真实 embedding 文件名（避免多路实验时硬编码 "CSFT"/"OpenAI" 误导）
+    # Use real embedding file names as log labels (avoids the misleading hard-coded "CSFT"/"text-3-small" in multi-branch experiments)
     emb_A_label = os.path.basename(args.embedding) if args.embedding else 'A'
     emb_B_label = os.path.basename(args.embedding2) if args.embedding2 else 'B'
     for seed in exp_seeds:
@@ -88,40 +83,38 @@ if __name__ == '__main__':
         )
         test_result, exp_config = runner.run()
 
-        # 打印最终门控权重 alpha 统计（LateFusionSASRec + fusion_gate 时）
+        # Print final gate weight alpha stats (for LateFusionSASRec + fusion_gate)
         final_model = runner.accelerator.unwrap_model(runner.model)
         if hasattr(final_model, 'get_alpha_stats'):
             alpha_stats = final_model.get_alpha_stats()
             if alpha_stats is not None:
-                # 样本级统计：mean, std, min, max, num_samples
+                # Per-sample stats: mean, std, min, max, num_samples
                 mean_a, std_a, min_a, max_a, n_samples = alpha_stats
                 print(f"[ALPHA seed={seed}] final gate alpha (per-sample): mean={mean_a:.4f} ± std={std_a:.4f}, "
                       f"min={min_a:.4f}, max={max_a:.4f}, over {n_samples} samples "
-                      f"(alpha>0.5 偏向支路 A/{emb_A_label})")
+                      f"(alpha>0.5 leans toward branch A/{emb_A_label})")
             else:
-                print(f"[ALPHA seed={seed}] gate 未启用或无评估数据，跳过")
+                print(f"[ALPHA seed={seed}] gate not enabled or no evaluation data, skipping")
 
-        # 打印早期融合的逐物品/逐位置 alpha 统计（fusion_stage='early' + early_fusion_mode='gate'）
+        # Print per-item/per-position alpha stats for early fusion (fusion_stage='early' + early_fusion_mode='gate')
         if hasattr(final_model, 'get_early_alpha_stats'):
             early_stats = final_model.get_early_alpha_stats()
             if early_stats is not None:
                 mean_a, std_a, min_a, max_a, n_samples = early_stats
                 print(f"[ALPHA-EARLY seed={seed}] item-level gate alpha (per-item/pos): mean={mean_a:.4f} ± std={std_a:.4f}, "
                       f"min={min_a:.4f}, max={max_a:.4f}, over {n_samples} items/positions "
-                      f"(alpha>0.5 偏向支路 A/{emb_A_label})")
+                      f"(alpha>0.5 leans toward branch A/{emb_A_label})")
 
-        # 打印两路 logits 尺度对比（归一化前原始尺度 + 归一化后尺度，验证量级对齐）
+        # Print the logits scale comparison between the two branches (raw scale, no normalization)
         if hasattr(final_model, 'get_logits_stats'):
             logits_stats = final_model.get_logits_stats()
             if logits_stats is not None:
-                (mean_A, mean_B, std_A, std_B, ratio, n_batches,
-                 nmA, nmB, nsA, nsB) = logits_stats
-                print(f"[LOGITS seed={seed}] 归一化前 logits_A({emb_A_label}) mean={mean_A:.4f} std={std_A:.4f}, "
-                      f"logits_B({emb_B_label}) mean={mean_B:.4f} std={std_B:.4f}, ratio(A/B)={ratio:.2f}; "
-                      f"归一化后 mean_A={nmA:.4f} std_A={nsA:.4f}, mean_B={nmB:.4f} std_B={nsB:.4f}, "
-                      f"logits_norm='{final_model.logits_norm}' over {n_batches} eval batches")
+                mean_A, mean_B, std_A, std_B, ratio, n_batches = logits_stats
+                print(f"[LOGITS seed={seed}] logits_A({emb_A_label}) mean={mean_A:.4f} std={std_A:.4f}, "
+                      f"logits_B({emb_B_label}) mean={mean_B:.4f} std={std_B:.4f}, ratio(A/B)={ratio:.2f} "
+                      f"over {n_batches} eval batches")
 
-        # oracle/分歧度：动态路由理论上限 + 两路 top-k 重叠率（判断是否存在 per-user 互补空间）
+        # Oracle/divergence: theoretical upper bound of dynamic routing + top-k overlap between branches (checks for per-user complementarity)
         if hasattr(final_model, 'get_oracle_stats'):
             oracle_stats = final_model.get_oracle_stats()
             if oracle_stats is not None:
@@ -131,18 +124,18 @@ if __name__ == '__main__':
                       f"onlyA={onlyA*100:.1f}% onlyB={onlyB*100:.1f}% both={both*100:.1f}% none={none*100:.1f}% "
                       f"over {n_users} users")
 
-        # 导出训练后的最终 item embedding（adapter 输出，hidden 维），用于相似性统计
-        # 多 exp_seed 时每次覆盖，最终保留最后一个 seed 的模型导出
+        # Export the final item embeddings after training (adapter output, hidden dim) for similarity statistics
+        # With multiple exp_seeds this is overwritten each run; the export from the last seed is kept
         if args.save_final_embs:
             final_model = runner.accelerator.unwrap_model(runner.model)
-            # 仅 LateFusionSASRecBoost 支持 which
-            # （SASRec / GRU4Rec 的 get_all_embeddings 不接受该参数）
+            # Only LateFusionSASRec supports the which argument
+            # (get_all_embeddings of SASRec / GRU4Rec does not accept it)
             which_kwargs = ({'which': args.save_embs_which}
-                            if args.model == 'LateFusionSASRecBoost' else {})
+                            if args.model == 'LateFusionSASRec' else {})
             final_embs = final_model.get_all_embeddings(**which_kwargs).detach().cpu().numpy()
             os.makedirs(os.path.dirname(args.save_final_embs), exist_ok=True)
             np.save(args.save_final_embs, final_embs)
-            print(f"✅ 已导出最终 item embedding: {args.save_final_embs}, shape={final_embs.shape}")
+            print(f"OK: exported final item embeddings -> {args.save_final_embs}, shape={final_embs.shape}")
 
         test_results.append(test_result)
     

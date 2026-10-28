@@ -1,10 +1,28 @@
-﻿__pycache__/
+# Python
+__pycache__/
 *.pyc
-data/
-output/
+
+# Large local artefacts: only the empty folders are tracked
+data/*
+!data/.gitkeep
+embeddings/*
+!embeddings/.gitkeep
 item_info/
+output/
+Results/
 eval_logs/
+seqrec/ckpt/
+seqrec/logs/
+seqrec/tensorboard/
+seqrec/cache/
 *.npy
+*.npz
 *.pkl
+*.pth
+*.pt
+*.zip
 *.log
+
+# IDE / experiment tracking
 .vscode/
+wandb/

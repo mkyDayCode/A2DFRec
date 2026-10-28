@@ -211,7 +211,7 @@ class FeedForward(nn.Module):
     def gelu(self, x):
         """Implementation of the gelu activation function.
 
-        For information: OpenAI GPT's gelu is slightly different (and gives slightly different results)::
+        For information: GPT's gelu is slightly different (and gives slightly different results)::
 
             0.5 * x * (1 + torch.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * torch.pow(x, 3))))
 

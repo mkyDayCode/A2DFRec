@@ -21,7 +21,8 @@ class GeometryAwareLinearAdapter(nn.Module):
     def forward(self, x):
         return self.proj(x)
 
-    def geometry_loss(self, x, eps=1e-6):
+    def isotropy_loss(self, x, eps=1e-6):
+        """Isotropy regularization: ||cov(x) - I||_F^2"""
         if x.dim() == 3:
             x = x.reshape(-1, x.size(-1))
 
@@ -51,19 +52,20 @@ class Embedding2(nn.Module):
 
 class DualEmbedding2(nn.Module):
     """
-    双路独立投影再相加：适用于 CSFT + RoBERTa 两种无关联的 embedding。
-    每路各自有一个 adapter。
+    Two independent projections then sum: suited for the two unrelated embeddings
+    CSFT and text-3-small. Each branch has its own adapter.
 
-    支持两种融合模式：
-      - sum（默认）: adapter_A(emb_A) + adapter_B(emb_B)
-      - gate:      α * adapter_A(emb_A) + (1-α) * adapter_B(emb_B)，α 为每个 item 学习到的门控权重
+    Supports two fusion modes:
+      - sum (default): adapter_A(emb_A) + adapter_B(emb_B)
+      - gate:          alpha * adapter_A(emb_A) + (1-alpha) * adapter_B(emb_B), where alpha is a
+                       per-item learned gate weight
     """
     def __init__(self, adapter1, embedding1, adapter2, embedding2, use_gate=False, hidden_size=None,
                  init_gate_bias=None):
         """
         Args:
-            init_gate_bias: 初始 gate bias 的 logit 值。sigmoid(init_gate_bias) = CSFT 初始权重
-                           例如 init_gate_bias=1.39 → sigmoid≈0.8，即 CSFT 初始占 80%
+            init_gate_bias: logit value of the initial gate bias. sigmoid(init_gate_bias) = initial CSFT weight,
+                           e.g. init_gate_bias=1.39 -> sigmoid~0.8, i.e. CSFT starts at 80%
         """
         super().__init__()
         self.adapter1 = adapter1
@@ -74,7 +76,7 @@ class DualEmbedding2(nn.Module):
         self._printed_gate_stats_forward = False
         self._printed_gate_stats_weight = False
         if use_gate:
-            assert hidden_size is not None, "门控模式需要指定 hidden_size"
+            assert hidden_size is not None, "gate mode requires hidden_size"
             self.gate_proj = nn.Linear(hidden_size * 2, 1)
             nn.init.xavier_uniform_(self.gate_proj.weight)
             if init_gate_bias is not None:

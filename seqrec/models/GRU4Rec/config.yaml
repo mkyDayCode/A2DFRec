@@ -1,7 +1,0 @@
-hidden_size: 128
-layer_num: 1
-dropout: 0.2
-adapter_bias: True
-freeze_pretrained_embedding: True
-lambda_geo: 0.0
-geometry_reg_sample_size: 512
