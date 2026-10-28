@@ -1,7 +1,5 @@
 # A²DFRec: Asymmetric Anisotropy-calibrated Dual-path Fusion Model for Sequential Recommendation
 
-Anonymous code release for double-blind review. All paths below are relative to the repository root.
-
 ---
 
 ## 1. Environment
