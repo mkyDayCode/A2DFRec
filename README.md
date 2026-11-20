@@ -44,7 +44,7 @@ Each item is represented by two *frozen* vectors, one per branch of the model.
 ### 2.1 Datasets
 
 - **Source:** Amazon Reviews 2023 (McAuley Lab), [https://amazon-reviews-2023.github.io/](https://amazon-reviews-2023.github.io/). We use the 5-core splits of **Video_Games**, **Sports_and_Outdoors** and **Arts_Crafts_and_Sewing**.
-- **Our processed splits (recommended):** [`data.zip`](data.zip) (249 MB) — unpack at the repository root:
+- **Our processed splits:
 
 | Dataset key (`--dataset`) | Folder                     | Items  | Train / Val / Test sequences |
 | --------------------------- | -------------------------- | ------ | ---------------------------- |
@@ -67,15 +67,6 @@ Each item is represented by two *frozen* vectors, one per branch of the model.
   python tools/generate_openai_embeddings.py --dataset Video_Games
   ```
 - Output: `output/<dataset>/text_3_small_embs.npy`
-
-### 2.4 Pre-computed embeddings
-
-Both branches are released in [`embeddings.zip`](embeddings.zip) (238 MB), so no OpenAI key and no LLM fine-tuning are needed to reproduce the paper.
-
-```
-ba5352df4755628bf450370b8e3c292c  data.zip
-7706f862a6658cab289e3a4bfa8f356a  embeddings.zip
-```
 
 ---
 
