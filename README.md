@@ -44,7 +44,7 @@ Each item is represented by two *frozen* vectors, one per branch of the model.
 ### 2.1 Datasets
 
 - **Source:** Amazon Reviews 2023 (McAuley Lab), [https://amazon-reviews-2023.github.io/](https://amazon-reviews-2023.github.io/). We use the 5-core splits of **Video_Games**, **Sports_and_Outdoors** and **Arts_Crafts_and_Sewing**.
-- **Our processed splits:
+- **Our processed splits:**
 
 | Dataset key (`--dataset`) | Folder                     | Items  | Train / Val / Test sequences |
 | --------------------------- | -------------------------- | ------ | ---------------------------- |
